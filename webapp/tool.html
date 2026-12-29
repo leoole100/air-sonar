@@ -1,0 +1,159 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Phone sonar</title><link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0c1218);--ink:light-dark(#14181c,#eef2f5);--mut:light-dark(#5b646c,#9aa5ae);--line:light-dark(#dfe3e6,#2a343d);--acc:#e4572e;--trace:light-dark(#1b64be,#6aabf1)}
+*{box-sizing:border-box;min-width:0}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}main{max-width:720px;margin:auto;padding:16px}
+h1{font-size:20px;margin:0}#big{font-size:clamp(64px,24vw,132px);font-weight:750;line-height:1;letter-spacing:-.04em;margin:12px 0 0;font-variant-numeric:tabular-nums}#big small{font-size:.35em;font-weight:500;letter-spacing:0;color:var(--mut)}
+#msg{min-height:3em;color:var(--mut);margin:4px 0 8px}#msg.bad{color:var(--acc)}#sent,#tuned{font-size:14px;color:var(--mut);min-height:1.5em;overflow-wrap:anywhere}canvas{width:100%;height:260px;display:block}
+.row{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}button{flex:1 1 140px;min-height:48px;border:1px solid var(--line);border-radius:10px;background:none;color:inherit;font:inherit;font-weight:600}button.go{background:var(--acc);border-color:var(--acc);color:#fff}button:disabled{opacity:.45}button[aria-pressed=true]{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}:focus-visible{outline:3px solid var(--trace);outline-offset:2px}
+.set{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:8px 0}label{display:grid;gap:4px;font-size:14px;color:var(--mut)}input,select{min-height:44px;font:16px system-ui;padding:0 10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink);width:100%}input[type=range]{padding:0;accent-color:var(--acc)}summary{min-height:44px;display:flex;align-items:center;font-weight:600;cursor:pointer}ol{margin:0;padding-left:1.2em}
+</style></head><body><main>
+<h1>Phone sonar</h1>
+<div id="big" aria-live="polite">–<small> m</small></div>
+<div id="msg">Point the end with the microphone at a bare wall 1 to 2 m away, then measure. You will hear quick chirps.</div>
+<canvas id="plot" role="img" aria-label="Echo strength against distance"></canvas>
+<div class="row"><button id="once" class="go">Measure</button><button id="loop" aria-pressed="false">Continuous</button></div>
+<div class="row"><button id="empty" disabled aria-pressed="false">Use as empty scene</button><button id="cal" disabled>Calibrate distance</button><button id="tune">Tune for this phone</button><button id="save" disabled>Download recording</button></div>
+<div class="row"><button id="scan">Scan along a ruler</button></div>
+<div id="tuned"></div><div id="sent" role="status"></div>
+<details open><summary>Settings</summary><div class="set">
+<label>Label for the recording<input id="label" type="text" maxlength="40" placeholder="wall 1.5 m"></label>
+<label>Save on the computer<select id="up"><option value="yes">yes</option><option value="no">no</option></select></label>
+<label>Chirps come from<select id="src"><option value="phone">this device</option><option value="other">another speaker</option></select></label>
+<label>Start delay<select id="delay"><option value="0">none</option><option value="3">3 seconds</option><option value="5" selected>5 seconds</option><option value="10">10 seconds</option></select></label>
+<label>Phone speaker<select id="side"><option value="both">both</option><option value="left">left only</option><option value="right">right only</option></select></label>
+<label>Volume<input id="vol" type="range" min="0.01" max="1" step="0.01" value="0.4"></label>
+<label>Speaker to mic [cm]<input id="sep" type="number" min="0" max="200" step="0.5" value="2"></label>
+<label>Air temperature [°C]<input id="temp" type="number" min="-20" max="45" step="0.5" value="20"></label>
+<label>Shortest distance [m]<input id="min" type="number" min="0.1" max="4" step="0.1" value="0.3"></label>
+<label>Longest distance [m]<input id="max" type="number" min="1" max="9" step="0.5" value="5"></label>
+<label>Scan length [cm]<input id="len" type="number" min="4" max="200" step="1" value="60"></label>
+<label>Scan step [cm]<input id="step" type="number" min="0.5" max="10" step="0.5" value="2"></label>
+<label>Time to move the phone [s]<input id="move" type="number" min="2" max="30" step="1" value="5"></label>
+<label>Scan shows<select id="what"><option value="objects">the objects</option><option value="empty">the empty scene</option></select></label></div></details>
+<details><summary>Tips</summary><ol><li>Hold still or lay the phone on something soft.</li><li>Tune for this phone: takes about 2 minutes. You need a book and a tape measure. The phone tells you when to place the book at 30 and then 50 cm from its microphone end. Do not touch the phone until it says finished.</li><li>Calibrate: measure a wall with a tape, then press Calibrate and enter the distance.</li><li>To find a small object, measure without it, press "Use as empty scene", then add the object.</li><li>Do not pair a Bluetooth speaker with this phone: it can switch the microphone to call quality. Choose "another speaker" and play the chirps from the computer.</li></ol></details>
+<dialog id="dlg"><form method="dialog"><label>True distance to the nearest strong echo [m]<input id="truth" type="number" step="0.01" min="0.1" max="9"></label><div class="row"><button value="">Cancel</button><button value="ok" class="go">Calibrate</button></div></form></dialog>
+</main><script src="dsp.js"></script><script src="autotune.js"></script><script>{
+const $ = i => document.getElementById(i), num = i => parseFloat($(i).value) || 0, KEYS = ['src', 'vol', 'sep', 'temp', 'min', 'max', 'label', 'up', 'side', 'delay', 'len', 'step', 'move', 'what'];
+let ctx, mic, node, chunks = null, last = null, empty = null, raw = null, busy = false, looping = false, found = [];
+try { const s = JSON.parse(localStorage.sonar || '{}'); for (const k of KEYS) if (s[k] !== undefined) $(k).value = s[k]; } catch {}
+const store = () => { try { localStorage.sonar = JSON.stringify(Object.fromEntries(KEYS.map(k => [k, $(k).value]))); } catch {} };
+const say = (t, bad) => { $('msg').textContent = t; $('msg').className = bad ? 'bad' : ''; };
+const wait = s => new Promise(r => setTimeout(r, s * 1000));
+async function open() {
+  if (ctx && mic?.getAudioTracks()[0].readyState === 'live') { await ctx.resume(); return; }
+  if (!navigator.mediaDevices) throw Error('The browser blocks the microphone on this address. Open the page with https://.');
+  try { navigator.audioSession.type = 'play-and-record'; } catch {}
+  mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } });
+  ctx = new AudioContext({ sampleRate: FS });
+  const w = URL.createObjectURL(new Blob(["registerProcessor('rec',class extends AudioWorkletProcessor{process(i){if(i[0][0])this.port.postMessage(i[0][0].slice());return true}})"], { type: 'text/javascript' }));
+  await ctx.audioWorklet.addModule(w); node = new AudioWorkletNode(ctx, 'rec', { numberOfOutputs: 0 }); node.port.onmessage = e => chunks?.push(e.data);
+  ctx.createMediaStreamSource(mic).connect(node); await ctx.resume();
+  if ($('src').value === 'phone') {                           // phones fade the speaker in after opening the microphone: wake it with a faint hiss first
+    say('Waking the speaker…'); const b = ctx.createBuffer(1, 3 * FS, FS), d = b.getChannelData(0); for (let i = 0; i < d.length; i++) d[i] = .002 * (Math.random() - .5);
+    const s = ctx.createBufferSource(); s.buffer = b; s.connect(ctx.destination); s.start(); await wait(3); say('Listening…');
+  } else await wait(.3);
+}
+async function countdown() { for (let s = +$('delay').value; s > 0; s--) { say('Starting in ' + s + '… Step back and keep still.'); await wait(1); } say('Listening…'); }
+async function play(ch) {
+  const b = ctx.createBuffer(ch.length, ch[0].length, FS); ch.forEach((c, i) => b.copyToChannel(c, i)); const s = ctx.createBufferSource(); s.buffer = b; s.connect(ctx.destination);
+  await new Promise(r => { s.onended = r; s.start(); }); await wait(.35);
+}
+function collect() { const c = chunks; chunks = null; const x = new Float32Array(c.reduce((n, v) => n + v.length, 0)); let i = 0; for (const v of c) { x.set(v, i); i += v.length; } return x; }
+async function record(pings) {
+  await open(); if (!looping) await countdown(); const other = $('src').value === 'other'; chunks = [];
+  if (other) await wait(2.5);
+  else { const y = train(pings, .15, num('vol')), o = new Float32Array(y.length), side = $('side').value; await play([side === 'right' ? o : y, side === 'left' ? o : y]); }
+  return collect();
+}
+async function measure(pings) {
+  busy = true; $('once').disabled = true; if (!looping) say('Listening…');
+  try {
+    raw = null; raw = await record(pings); const q = average(raw), notes = []; last = q; let hi = 0; for (const v of raw) hi = Math.max(hi, Math.abs(v)); show();
+    const s = mic.getAudioTracks()[0].getSettings(), on = ['echoCancellation', 'noiseSuppression', 'autoGainControl'].filter(k => s[k]);
+    if (hi > .985) notes.push('Too loud: the microphone is clipping. Lower the volume.');
+    if (q.wobble > 3) notes.push('Chirp loudness varies by ' + q.wobble.toFixed(0) + ' dB: hold still, or the phone may be filtering the sound.');
+    if (on.length) notes.push('This browser keeps sound processing on (' + on.join(', ') + '), which can hide echoes.');
+    say(notes.length ? notes.join(' ') : found.length ? 'All echoes: ' + found.map(e => e.d.toFixed(2) + ' m').join(', ') + (empty ? '. Empty scene removed.' : '.') : 'No clear echo. Move closer, or turn the volume up.', notes.length > 0);
+    for (const b of ['empty', 'save']) $(b).disabled = false;
+  } catch (e) { say(e.name === 'NotAllowedError' ? 'Microphone access was refused. Allow it in the browser settings and try again.' : e.message, true); if (e.name === 'NotAllowedError') stop(); }
+  if (raw && !looping && $('up').value === 'yes') upload(raw); busy = false; $('once').disabled = looping;
+}
+function show() {
+  if (!last) return draw(); const q = empty ? subtract(last, empty) : last; found = echoes(q, num('sep') / 100, num('temp'), num('min'), num('max'));
+  $('big').firstChild.data = found.length ? found[0].d.toFixed(2) : '–'; $('cal').disabled = !found.length; draw(q);
+}
+function draw(q) {
+  const c = $('plot'), r = devicePixelRatio || 1, W = c.clientWidth, H = c.clientHeight, g = c.getContext('2d'), css = getComputedStyle(document.documentElement); c.width = W * r; c.height = H * r; g.scale(r, r);
+  const probe = v => { c.style.color = `var(${v})`; return getComputedStyle(c).color; }, mut = probe('--mut'), line = probe('--line'), tr = probe('--trace'), acc = probe('--acc'), ink = probe('--ink');
+  const D = num('max') || 5, X = d => 34 + d / D * (W - 44), Y = v => 22 + (5 - v) / 75 * (H - 60); g.font = '13px system-ui'; g.fillStyle = mut; g.strokeStyle = line; g.lineWidth = 1;
+  for (let v = 0; v >= -60; v -= 20) { g.beginPath(); g.moveTo(34, Y(v)); g.lineTo(W - 10, Y(v)); g.stroke(); g.textAlign = 'right'; g.fillText(v, 30, Y(v) + 4); }
+  g.textAlign = 'center'; for (let d = 0; d <= D; d++) g.fillText(d, X(d), H - 22); g.fillText('distance [m]; level [dB] relative to the direct sound', W / 2, H - 4);
+  if (!q) return; const s = num('sep') / 100, t = num('temp'); g.strokeStyle = tr; g.lineWidth = 1.6; g.beginPath(); let on = false;
+  for (let k = PRE; k < q.re.length; k++) { const d = toDistance(k, s, t); if (d > D) break; const y = Y(Math.max(-70, 20 * Math.log10(Math.hypot(q.re[k], q.im[k]) / q.direct + 1e-9))); on ? g.lineTo(X(d), y) : g.moveTo(X(d), y); on = true; } g.stroke();
+  found.forEach((e, i) => { g.fillStyle = acc; g.beginPath(); g.arc(X(e.d), Y(e.db), i ? 4 : 6, 0, 7); g.fill(); if (!i) { g.fillStyle = ink; g.fillText(e.d.toFixed(2) + ' m', X(e.d), Y(e.db) - 11); } });
+}
+const stop = () => { looping = false; $('loop').setAttribute('aria-pressed', false); $('loop').textContent = 'Continuous'; };
+$('once').onclick = () => busy || measure(30);
+let tuning = false, profile = null;
+try { profile = JSON.parse(localStorage.sonarProfile || 'null'); } catch {}
+const active = () => $('src').value === 'phone' && profile && profile.side === $('side').value ? profile.profile : null;
+const applyProfile = () => { setProfile(active()); $('tuned').textContent = active() ? `Tuned: ${profile.side} speaker, ${F0 / 1000} to ${F1 / 1000} kHz, speaker correction ${EQ === 'none' ? 'off' : 'on'}.` : profile ? `Not using the tuning. Choose the ${profile.side} speaker to use it.` : 'Not tuned yet.'; };
+const check = () => { if (!tuning) throw Error('Tuning stopped.'); };
+function speak(t) { return Promise.race([wait(12), new Promise(r => { try { const u = new SpeechSynthesisUtterance(t); u.lang = 'en-US'; u.onend = u.onerror = r; speechSynthesis.cancel(); speechSynthesis.speak(u); if (!speechSynthesis.getVoices().length) setTimeout(() => speechSynthesis.speaking || r(), 1500); } catch { r(); } })]); }
+async function beep(n) { const y = new Float32Array(Math.round(n * .3 * FS)); for (let k = 0; k < n; k++) for (let i = 0; i < .12 * FS; i++) y[Math.round(k * .3 * FS) + i] = .25 * Math.sin(2 * Math.PI * 880 * i / FS) * Math.min(1, i / 200, (.12 * FS - i) / 200); await play([y, y]); }
+async function prompt(text, secs) { check(); say(text); await beep(2); await speak(text); for (let s = secs; s > 0; s--) { check(); say(text + ' Starting in ' + s + '…'); await wait(1); } check(); await wait(.3); }
+$('tune').onclick = async () => {
+  if (tuning) { tuning = false; try { speechSynthesis.cancel(); } catch {} return; } if (busy || looping) return;
+  if ($('src').value !== 'phone') return say('Set "Chirps come from" to this device first.', true);
+  busy = tuning = true; $('once').disabled = $('loop').disabled = true; $('tune').textContent = 'Stop tuning'; let lock;
+  try {
+    await open(); try { lock = await navigator.wakeLock.request('screen'); } catch {}
+    const r = await autotune({ say: t => { check(); say(t); }, prompt, play: async ch => { check(); chunks = []; await wait(.2); await play(ch); raw = collect(); check(); return raw; }, save: (x, info) => $('up').value === 'yes' ? upload(x, { result: [], eq: 'none', ir: null, ...info }) : null });
+    profile = r; $('side').value = r.side; $('vol').value = r.vol; $('sep').value = (r.sep * 100).toFixed(1); $('min').value = .2; empty = null; last = null; $('empty').setAttribute('aria-pressed', false); $('empty').textContent = 'Use as empty scene'; $('empty').disabled = true;
+    try { localStorage.sonarProfile = JSON.stringify(r); } catch {} store(); applyProfile(); show(); if ($('up').value === 'yes') await upload(raw, { mode: 'auto-result', label: 'auto-result', tuning: { ...r, profile: undefined } });
+    const t = r.ok ? `Finished. Best: ${r.side} speaker. The book was measured within ${(r.err * 100).toFixed(1)} centimetres.` : `Finished, but the book distances do not fit: the error is ${(r.err * 100).toFixed(0)} centimetres. The 20 centimetre step was measured as ${(r.step * 100).toFixed(0)}. Measure from the microphone end and tune again.`;
+    say(t, !r.ok); await beep(3); await speak(t);
+  } catch (e) { applyProfile(); say(e.message, true); if (e.message !== 'Tuning stopped.') await speak(e.message).catch(() => {}); }
+  try { lock?.release(); } catch {} busy = tuning = false; $('once').disabled = $('loop').disabled = false; $('tune').textContent = 'Tune for this phone';
+};
+let scanning = false;
+$('scan').onclick = async () => {
+  if (scanning) { scanning = false; try { speechSynthesis.cancel(); } catch {} return; } if (busy || looping) return;
+  if ($('src').value !== 'phone') return say('Set "Chirps come from" to this device first.', true); if ($('up').value !== 'yes') return say('Set "Save on the computer" to yes first. The picture is calculated there.', true);
+  const step = num('step'), n = Math.floor(num('len') / step + 1e-6) + 1; if (!(step >= .5 && n >= 3 && n <= 200)) return say('Check the scan length and step.', true);
+  const go = () => { if (!scanning) throw Error('Scan stopped.'); }, d = new Date(), id = [d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()].map(v => String(v).padStart(2, '0')).join(''); let lock, lost = 0; const sends = [];
+  busy = scanning = true; for (const b of ['once', 'loop', 'tune']) $(b).disabled = true; $('scan').textContent = 'Stop scan'; $('big').lastChild.textContent = ' cm';
+  try {
+    await open(); try { lock = await navigator.wakeLock.request('screen'); } catch {}
+    for (let k = 0; k < n; k++) {
+      const x = +(k * step).toFixed(2), last = k === n - 1; let ok = false;
+      for (let t = 0; t < 3 && !ok; t++) {
+        const text = t ? 'Again at ' + x : k ? String(x) : 'Put the phone at zero, then let go'; $('big').firstChild.data = String(x); go(); say(`Stop ${k + 1} of ${n}: ${t ? 'not heard clearly, measuring again at' : 'move the phone to'} ${x} cm, then let go.`);
+        const t0 = performance.now(); await speak(text); await wait(Math.max(.6, (t ? 1 : k ? num('move') : 8) - (performance.now() - t0) / 1000)); go(); say(`Stop ${k + 1} of ${n}: measuring at ${x} cm. Do not touch.`);
+        chunks = []; const y = train(8, .15, num('vol')), o = new Float32Array(y.length), side = $('side').value; await play([side === 'right' ? o : y, side === 'left' ? o : y]); raw = collect(); go();
+        try { ok = average(raw).pings >= 5; } catch {}
+      }
+      if (!ok) throw Error('The chirps could not be heard at ' + x + ' cm. Check the volume and start again.');
+      sends.push(upload(raw, { mode: 'scan', label: `scan-${id}-${String(k).padStart(3, '0')}`, note: $('label').value, scan: id, x: x / 100, stop: k, stops: n, scene: $('what').value, result: [] }).then(v => v || lost++));
+    }
+    await Promise.all(sends); say(lost ? lost + ' stops were not saved on the computer. Check the Wi-Fi and scan again.' : 'Scan finished and saved: ' + n + ' stops. The picture is calculated on the computer.', lost > 0); await beep(3); await speak(lost ? 'Some stops were not saved.' : 'Scan finished.');
+  } catch (e) { say(e.message, true); if (e.message !== 'Scan stopped.') await speak(e.message); }
+  chunks = null; $('big').firstChild.data = '–'; $('big').lastChild.textContent = ' m'; try { lock?.release(); } catch {} busy = scanning = false; for (const b of ['once', 'loop', 'tune']) $(b).disabled = false; $('scan').textContent = 'Scan along a ruler';
+};
+$('loop').onclick = async () => { if (looping) return stop(); if (busy) return; looping = true; $('loop').setAttribute('aria-pressed', true); $('loop').textContent = 'Stop'; while (looping) { await measure(10); await wait(.05); } $('once').disabled = false; };
+$('empty').onclick = () => { empty = empty ? null : last; $('empty').setAttribute('aria-pressed', !!empty); $('empty').textContent = empty ? 'Forget empty scene' : 'Use as empty scene'; show(); say(empty ? 'Empty scene stored. Add the object without moving the phone, then measure.' : 'Empty scene forgotten.'); };
+$('cal').onclick = () => { $('truth').value = found[0].d.toFixed(2); $('dlg').returnValue = ''; $('dlg').showModal(); };
+$('dlg').onclose = () => { if ($('dlg').returnValue !== 'ok') return; const L = (found[0].k - PRE) / (FS * UP) * speed(num('temp')), D = num('truth'), s = (4 * D * D - L * L) / (2 * L);   // from (L+s)^2 = 4D^2 + s^2
+  if (!(s >= 0 && s < 2)) return say('That does not fit this echo. Check the temperature, and that the number shown belongs to the wall.', true); $('sep').value = (s * 100).toFixed(1); store(); show(); say('Calibrated: speaker to mic is ' + (s * 100).toFixed(1) + ' cm.'); };
+async function upload(x, extra = {}) {
+  $('sent').textContent = 'Sending to the computer…';
+  const s = mic.getAudioTracks()[0].getSettings(), info = { label: $('label').value, sep: num('sep') / 100, temp: num('temp'), source: $('src').value, band: [F0, F1], eq: EQ, ir: IR, volume: num('vol'), speaker: $('side').value, result: found.map(e => +e.d.toFixed(4)), sound_processing: { echo: s.echoCancellation, noise: s.noiseSuppression, gain: s.autoGainControl }, browser: navigator.userAgent, ...extra };
+  try { const r = await fetch('upload', { method: 'POST', headers: { 'Content-Type': 'audio/wav', 'X-Info': encodeURIComponent(JSON.stringify(info)) }, body: wav(x) }); if (!r.ok) throw Error(await r.text()); $('sent').textContent = 'Saved on the computer: ' + await r.text(); return true; }
+  catch (e) { $('sent').textContent = 'Not saved on the computer (' + e.message + '). You can still download it.'; }
+}
+function wav(raw) { const n = raw.length, b = new DataView(new ArrayBuffer(44 + 2 * n)), t = (o, s) => [...s].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0))); t(0, 'RIFF'); b.setUint32(4, 36 + 2 * n, true); t(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true); b.setUint32(24, FS, true); b.setUint32(28, FS * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); t(36, 'data'); b.setUint32(40, 2 * n, true);
+  raw.forEach((v, i) => b.setInt16(44 + 2 * i, Math.max(-1, Math.min(1, v)) * 32767, true)); return new Blob([b], { type: 'audio/wav' }); }
+$('save').onclick = () => { const a = document.createElement('a'), d = new Date(); a.href = URL.createObjectURL(wav(raw)); a.download = `sonar-${d.getHours()}h${d.getMinutes()}m${d.getSeconds()}.wav`; a.click(); };
+for (const k of KEYS) $(k).oninput = () => { store(); if (k === 'side' || k === 'src') { applyProfile(); empty = last = null; $('empty').setAttribute('aria-pressed', false); $('empty').textContent = 'Use as empty scene'; $('empty').disabled = true; } show(); };
+const ro = new ResizeObserver(show); ro.observe($('plot')); applyProfile(); show();
+}</script></body></html>

@@ -1,0 +1,7 @@
+numpy
+scipy
+matplotlib
+pillow
+# only for mapping/ (phone path from camera pictures)
+pycolmap
+opencv-python-headless

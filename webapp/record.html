@@ -1,0 +1,105 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Record sonar, motion and camera</title><link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0c1218);--ink:light-dark(#14181c,#eef2f5);--mut:light-dark(#5b646c,#9aa5ae);--line:light-dark(#dfe3e6,#2a343d);--acc:#c8431b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.45 system-ui,sans-serif}main{max-width:640px;min-height:100dvh;margin:auto;padding:16px 16px calc(16px + env(safe-area-inset-bottom));display:flex;flex-direction:column}
+h1{font-size:26px;line-height:1.2;margin:0 0 8px}#text{white-space:pre-line;margin:0 0 12px}video{width:100%;max-height:38dvh;object-fit:contain;background:#000;border-radius:8px}[hidden]{display:none!important}
+#big{font-size:56px;font-weight:750;line-height:1.1;font-variant-numeric:tabular-nums;margin:8px 0}#stats{font-size:14px;color:var(--mut);white-space:pre-line;font-variant-numeric:tabular-nums}#bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden;margin:8px 0}#bar i{display:block;height:100%;width:0;background:var(--acc)}
+#note{min-height:2.9em;color:var(--mut);margin:auto 0 8px;white-space:pre-line}#note.bad{color:var(--acc);font-weight:600}button{width:100%;min-height:80px;border:0;border-radius:16px;background:var(--acc);color:#fff;font:700 24px system-ui;touch-action:manipulation}#lens{min-height:52px;font:600 17px system-ui;background:none;color:var(--ink);border:2px solid var(--line);margin:0 0 10px}button:disabled{opacity:.4}:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+</style></head><body><main><h1 id="title">Record a walk</h1><p id="text"></p><video id="cam" muted playsinline hidden></video><div id="big"></div><div id="bar" hidden><i></i></div><div id="stats"></div><p id="note" role="status"></p><button id="lens">Choose the camera</button><button id="go">Start</button></main>
+<script>{
+const $ = i => document.getElementById(i), wait = s => new Promise(r => setTimeout(r, s * 1000)), now = () => performance.now(), FS = 48000;
+const INTRO = `Hold the phone upright by its side edges at arm's length. Keep your fingers away from the speaker and microphone at the bottom. The camera looks at the scene.
+
+1. Press Start and follow the words on the screen.
+2. Move slowly, about 10 to 20 cm per second, in curves: sideways, up and down, forwards. Turn the phone as little as possible.
+3. Finish near the place where you started, then press Stop.
+
+It records sound, motion and camera pictures and sends them only to your computer.`;
+let C, ctx, mic, cam, lock, R = null, stop = false; const Q = []; let sent = 0, total = 0, pumping = null, onlineBad = false;
+const note = (t, bad) => { $('note').textContent = t || ''; $('note').className = bad ? 'bad' : ''; }, say = (t, b = '') => { $('title').textContent = t; $('big').textContent = b; };
+// Cameras: phones offer the wide lens either as zoom below 1 or as a separate back camera, and do not say which one it is.
+let lensNow = null, lenses = null; const SIZE = { width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } }, saved = () => { try { return JSON.parse(localStorage.lens); } catch { return null; } };
+async function openCam(want) {
+  const get = v => navigator.mediaDevices.getUserMedia({ video: { ...v, ...SIZE } }); cam?.getTracks().forEach(t => t.stop()); cam = null;
+  try { cam = await get(want?.id ? { deviceId: { exact: want.id } } : { facingMode: { ideal: 'environment' } }); } catch (e) { if (!want?.id || e.name === 'NotAllowedError') throw e; want = null; cam = await get({ facingMode: { ideal: 'environment' } }); }
+  const t = cam.getVideoTracks()[0], z = t.getCapabilities?.().zoom, zoom = want ? want.zoom : z?.min < 1 ? z.min : null; let set = null; if (zoom != null) try { await t.applyConstraints({ advanced: [{ zoom }] }); set = t.getSettings().zoom ?? null; } catch {}
+  lensNow = { id: t.getSettings().deviceId, zoom: set, label: t.label, min: z?.min ?? null }; $('cam').srcObject = cam; $('cam').hidden = false; await $('cam').play();
+}
+async function nextLens() {
+  if (!cam || cam.getVideoTracks()[0].readyState !== 'live') await openCam(saved());
+  else {
+    if (!lenses) { lenses = []; const all = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput'), back = all.filter(d => !/front/i.test(d.label) && !d.getCapabilities?.().facingMode?.includes('user')); for (const d of back) { if (d.deviceId === lensNow.id && lensNow.min < 1 && lensNow.min != null) lenses.push({ id: d.deviceId, zoom: lensNow.min }); lenses.push({ id: d.deviceId, zoom: d.deviceId === lensNow.id && lensNow.min != null && lensNow.min < 1 ? 1 : null }); } }
+    if (lenses.length > 1) { let i = lenses.findIndex(l => l.id === lensNow.id && (l.zoom == null || l.zoom === lensNow.zoom)), ok = false; for (let k = 0; k < lenses.length && !ok; k++) { i = (i + 1) % lenses.length; try { await openCam(lenses[i]); ok = lensNow.id === lenses[i].id; } catch {} } }
+  }
+  localStorage.lens = JSON.stringify({ id: lensNow.id, zoom: lensNow.zoom }); const i = lenses?.findIndex(l => l.id === lensNow.id && (l.zoom == null || l.zoom === lensNow.zoom)); $('text').hidden = true; say('Choose the camera'); $('lens').textContent = 'Try the next camera';
+  note((lenses?.length === 1 ? 'This is the only back camera the phone offers to the browser.' : lenses ? `Camera ${i + 1} of ${lenses.length}` : 'This camera is used now') + (lensNow.zoom != null && lensNow.zoom < 1 ? ', wide angle by zoom ' + lensNow.zoom : '') + '\nPress Start when you see the widest picture.');
+}
+$('lens').onclick = async () => { if (R) return; $('lens').disabled = $('go').disabled = true; try { await nextLens(); } catch (e) { note(e.name === 'NotAllowedError' ? 'Please allow the camera for this page, then try again.' : e.message || String(e), true); } $('lens').disabled = $('go').disabled = false; };
+async function open() {
+  if (!navigator.mediaDevices) throw Error('Open this page with https:// so that the microphone and camera work.');
+  try { if (!lock || lock.released) lock = await navigator.wakeLock.request('screen'); } catch {}
+  C = await (await fetch('dataset-config', { signal: AbortSignal.timeout(8000) })).json(); try { navigator.audioSession.type = 'play-and-record'; } catch {}
+  try { await DeviceMotionEvent.requestPermission?.(); } catch {}
+  if (mic?.getAudioTracks()[0].readyState !== 'live') { mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: { ideal: C.channels } } }); ctx?.close(); ctx = null; }
+  if (cam?.getVideoTracks()[0].readyState !== 'live') await openCam(saved());
+  if (!ctx) {
+    ctx = new AudioContext({ sampleRate: FS });
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([`registerProcessor('rec',class extends AudioWorkletProcessor{constructor(){super();this.n=0}process(i){const c=i[0];if(!c.length)return true;const k=c.length;if(!this.b||this.k!==k||this.f+this.n!==currentFrame){if(this.n)this.port.postMessage({f:this.f,k:this.k,d:this.b.slice(0,this.n*this.k),w:Date.now()});this.k=k;this.b=new Int16Array(2048*k);this.n=0;this.f=currentFrame}
+for(let j=0;j<128;j++)for(let q=0;q<k;q++)this.b[(this.n+j)*k+q]=Math.max(-1,Math.min(1,c[q][j]))*32767;this.n+=128;if(this.n===2048){this.port.postMessage({f:this.f,k,d:this.b,w:Date.now()});this.b=new Int16Array(2048*k);this.f+=2048;this.n=0}return true}})`], { type: 'text/javascript' })));
+    const n = new AudioWorkletNode(ctx, 'rec', { numberOfOutputs: 0 }); n.port.onmessage = e => { const m = e.data; if (!R) return; R.audio.push([m.f, m.k, m.d, now(), m.w]); let p = 0; for (const v of m.d) p = Math.max(p, Math.abs(v)); R.peak = Math.max(R.peak * .8, p / 32767); R.maxPeak = Math.max(R.maxPeak, p / 32767); };
+    ctx.createMediaStreamSource(mic).connect(n);
+  }
+  await ctx.resume();
+}
+function source(ch, loop) { const b = ctx.createBuffer(2, ch[0].length, FS); ch.forEach((c, i) => b.copyToChannel(c, i)); const s = ctx.createBufferSource(); s.buffer = b; s.loop = !!loop; s.connect(ctx.destination); return s; }
+function period() {                                            // one chirp and silence, repeated without gaps
+  const y = new Float32Array(Math.round(C.gap * FS)), o = new Float32Array(y.length), n = Math.floor(C.pulse * FS), [a, b] = C.band, e = .1 * (n - 1);
+  for (let i = 0; i < n; i++) { const t = i / FS, q = Math.min(i, n - 1 - i); y[i] = C.volume * Math.cos(2 * Math.PI * (a * t + (b - a) * t * t / (2 * C.pulse))) * (q < e ? .5 - .5 * Math.cos(Math.PI * q / e) : 1); } return [C.side === 'right' ? o : y, C.side === 'left' ? o : y];
+}
+const S6 = v => +(+v).toPrecision(6), T3 = t => +t.toFixed(3);
+function sensors() {
+  const off = [], r0 = R, on = (t, k, f) => { addEventListener(k, f); off.push(() => removeEventListener(k, f)); };
+  on(0, 'devicemotion', e => { const g = e.accelerationIncludingGravity || {}, a = e.acceleration || {}, r = e.rotationRate || {}; if (g.x == null && r.alpha == null) return; r0.nMotion++; r0.log.motion.push([T3(e.timeStamp), ...[g.x, g.y, g.z, a.x, a.y, a.z, r.alpha, r.beta, r.gamma].map(v => v == null ? null : S6(v))]); r0.turn = .9 * r0.turn + .1 * Math.hypot(r.alpha || 0, r.beta || 0, r.gamma || 0); });
+  on(0, 'deviceorientation', e => { if (e.alpha != null) r0.log.orientation.push([T3(e.timeStamp), S6(e.alpha), S6(e.beta), S6(e.gamma)]); });
+  for (const [k, name] of [['gyro', 'Gyroscope'], ['accel', 'Accelerometer'], ['mag', 'Magnetometer']]) try { const s = new window[name]({ frequency: 60 }); s.onreading = () => { r0.log[k].push([T3(s.timestamp), S6(s.x), S6(s.y), S6(s.z)]); if (k === 'gyro') r0.nGyro++; }; s.onerror = e => r0.log.events.push([T3(now()), name + ' not available: ' + e.error.name]); s.start(); off.push(() => s.stop()); } catch (e) { r0.log.events.push([T3(now()), name + ' not available: ' + e.name]); }
+  return () => off.forEach(f => f());
+}
+function camera() {
+  const v = $('cam'), cv = document.createElement('canvas'), g = cv.getContext('2d', { alpha: false }), r = R; let run = true, last = -1e9, busy = 0;
+  const f = (t, m) => { if (!run) return; if (t - last >= 1000 / C.fps - 8 && busy < 2) { last = t; busy++; const i = r.nFrame++, k = Math.min(1, C.width / Math.max(v.videoWidth, v.videoHeight)); cv.width = Math.round(v.videoWidth * k); cv.height = Math.round(v.videoHeight * k); g.drawImage(v, 0, 0, cv.width, cv.height); const row = [i, T3(t), m.captureTime == null ? null : T3(m.captureTime), S6(m.mediaTime), cv.width, cv.height, screen.orientation?.angle ?? 0]; r.pending++; cv.toBlob(b => { busy--; r.pending--; if (b) r.frames.push([row, b]); }, 'image/jpeg', .8); } v.requestVideoFrameCallback(f); };
+  v.requestVideoFrameCallback(f); return () => { run = false; };
+}
+function flush(last) {                                         // pack everything new into one numbered piece and queue it
+  const r = R, A = r.audio, F = r.frames, L = r.log; r.audio = []; r.frames = []; r.log = { motion: [], orientation: [], gyro: [], accel: [], mag: [], events: [], clock: [] }; const parts = [], files = []; let p = 0; const add = (o, d, n) => { files.push({ ...o, at: p, size: n }); parts.push(d); p += n; };
+  const o = ctx.getOutputTimestamp?.() || {}; L.clock.push([T3(now()), Date.now(), performance.timeOrigin, ctx.currentTime, o.contextTime ?? null, o.performanceTime ?? null]);
+  for (const [fr, k, d, t, w] of A) add({ kind: 'audio', frame: fr, channels: k, arrived: T3(t), wall: w }, d, d.byteLength); for (const [row, b] of F) add({ kind: 'frame', row }, b, b.size);
+  const h = { n: r.n, last: !!last, files, log: L }; if (r.n === 0 || last) h.meta = r.meta; const j = new TextEncoder().encode(JSON.stringify(h)), s = new Uint32Array([j.length]); Q.push({ id: r.id, n: r.n++, last: !!last, blob: new Blob([s, j, ...parts]) }); total++; pumping ??= pump();
+}
+async function pump() {
+  let rep = null; while (Q.length) { const q = Q[0]; try { const r = await fetch(`dataset?id=${q.id}&n=${q.n}${q.last ? '&last=1' : ''}`, { method: 'POST', body: q.blob, signal: AbortSignal.timeout(q.last ? 90000 : 25000) }); if (r.status >= 400 && r.status < 500 || r.status === 507) { rep = { error: await r.text() }; Q.length = 0; stop = true; break; } if (!r.ok) throw 0; const d = await r.json(); if (q.last) rep = d; Q.shift(); sent++; onlineBad = false; } catch { onlineBad = true; await wait(1.5); } }
+  pumping = null; return rep;
+}
+addEventListener('beforeunload', e => { if (Q.length || R) e.preventDefault(); }); document.addEventListener('visibilitychange', () => { if (document.hidden && R) { R.log.events.push([T3(now()), 'page hidden']); stop = true; } });
+const mark = t => R.log.events.push([T3(now()), t]);
+async function phase(s, title, text, name) { say(title); note(text); mark(name); for (let k = s; k > 0 && !stop; k--) { $('big').textContent = k; await wait(1); } }
+async function record() {
+  stop = false; note('Allow the microphone and the camera if the phone asks.'); await open(); $('text').hidden = true; scrollTo(0, 0); say('Waking the speaker'); note(''); const h = source([0, 1].map(() => Float32Array.from({ length: 3 * FS }, () => .002 * (Math.random() - .5)))); h.start(); await wait(3.2);
+  const d = new Date(), z = (v, n = 2) => String(v).padStart(n, '0'), id = `${d.getFullYear()}${z(d.getMonth() + 1)}${z(d.getDate())}-${z(d.getHours())}${z(d.getMinutes())}${z(d.getSeconds())}`, st = t => { const s = { ...t.getSettings() }; delete s.deviceId; delete s.groupId; return s; };
+  R = { id, n: 0, audio: [], frames: [], pending: 0, nFrame: 0, nMotion: 0, nGyro: 0, turn: 0, peak: 0, maxPeak: 0, log: { motion: [], orientation: [], gyro: [], accel: [], mag: [], events: [], clock: [] }, meta: { id, format: 1, config: C, start: T3(now()), wall: Date.now(), agent: navigator.userAgent, audio: { ...st(mic.getAudioTracks()[0]), context_rate: ctx.sampleRate, base_latency: ctx.baseLatency, output_latency: ctx.outputLatency }, video: { ...st(cam.getVideoTracks()[0]), label: lensNow.label, zoom_used: lensNow.zoom, zoom_min: lensNow.min } } };
+  const off = [sensors(), camera()], s = source(period(), true); s.start(); const tick = setInterval(() => flush(), 2000), t0 = now();
+  const ui = setInterval(() => { const r = R; if (!r) return; $('stats').textContent = `Sound ${r.peak > .97 ? 'TOO LOUD' : r.maxPeak < .02 ? 'too quiet' : 'ok'}   Motion ${Math.max(r.nMotion, r.nGyro) ? 'ok' : 'missing'}   Pictures ${r.nFrame}\nSent ${sent} of ${total} pieces${onlineBad ? '   Wi-Fi is slow, the data is kept on the phone' : ''}`; }, 300);
+  try {
+    await phase(4, 'Hold still', 'Hold the phone where you want to begin.', 'still'); await phase(4, 'Tap the back 3 times', 'With a fingernail, firmly. This lines up sound and motion.', 'tap');
+    if (!stop) { mark('move'); $('go').disabled = false; $('go').textContent = 'Stop'; say('Move slowly'); const m0 = now(); while (!stop && now() - m0 < C.max_seconds * 1000 && Q.length < 40) { $('big').textContent = Math.floor((now() - m0) / 1000) + ' s'; const fast = R.turn > 40 || R.turn > 25 && $('note').className; note(fast ? 'Turning too fast. Slide instead of turning.' : 'In curves: sideways, up and down, forwards.\nFinish near where you started.', fast); await wait(.25); } }
+    const hidden = document.hidden; stop = hidden; $('go').disabled = true; if (!hidden) { await phase(3, 'Hold still', 'Almost done.', 'still'); await phase(4, 'Tap the back 3 times', 'Once more, with a fingernail.', 'tap'); }
+    mark('end');
+  } finally { s.stop(); off.forEach(f => f()); clearInterval(tick); clearInterval(ui); for (let i = 0; R.pending && i < 20; i++) await wait(.1); await wait(.2); R.meta.end = T3(now()); R.meta.peak = S6(R.maxPeak); flush(true); R = null; cam.getTracks().forEach(t => t.stop()); $('cam').hidden = true; }
+  say('Sending'); $('bar').hidden = false; let rep = null, p = pumping; const u = setInterval(() => { $('bar').firstChild.style.width = 100 * sent / total + '%'; $('big').textContent = `${sent} of ${total}`; note(onlineBad ? 'The Wi-Fi connection is slow. Keep this page open, it keeps trying.' : sent === total - 1 ? 'Checking the recording…' : 'Keep this page open.', onlineBad); }, 250); try { rep = await p; } finally { clearInterval(u); }
+  $('bar').hidden = true; $('stats').textContent = ''; if (rep?.error) throw Error(rep.error); say(rep.ok ? 'Recording saved' : 'Saved, but have a look'); $('text').textContent = rep.lines.join('\n'); $('text').hidden = false; note(rep.ok ? 'You can record another one, or tell Claude that you are done.' : rep.advice, !rep.ok);
+}
+$('go').onclick = async () => {
+  if (R) { stop = true; $('go').disabled = true; return; } $('go').disabled = true; $('lens').hidden = true; sent = total = 0;
+  try { await record(); } catch (e) { say('Stopped'); $('text').hidden = false; note(e.name === 'NotAllowedError' ? 'Please allow the microphone and the camera for this page, then press Start again.' : e.message || String(e), true); } $('go').disabled = false; $('lens').hidden = false; $('lens').textContent = 'Choose the camera'; $('go').textContent = 'Record another';
+};
+$('text').textContent = INTRO; window.sonarRecorder = { get state() { return R; }, Q };
+}</script></body></html>

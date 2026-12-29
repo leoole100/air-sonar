@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+# private or large: recordings, room pictures, results, certificates (with private keys)
+.cert/
+recordings/
+datasets/
+scans/
+experiment/
+ping.wav
+*.pem

@@ -1,0 +1,42 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Sonar experiment</title><link rel="icon" href="data:,">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#0c1218);--ink:light-dark(#14181c,#eef2f5);--mut:light-dark(#5b646c,#9aa5ae);--line:light-dark(#dfe3e6,#2a343d);--acc:#c8431b}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:18px/1.45 system-ui,sans-serif}main{max-width:640px;min-height:100dvh;margin:auto;padding:16px 16px calc(16px + env(safe-area-inset-bottom));display:flex;flex-direction:column}
+#bar{height:6px;border-radius:3px;background:var(--line);overflow:hidden}#bar i{display:block;height:100%;width:0;background:var(--acc)}#count{font-size:14px;color:var(--mut);margin:6px 0 12px}
+h1{font-size:24px;line-height:1.2;margin:0 0 8px}#big{font-size:clamp(72px,28vw,150px);font-weight:750;line-height:1;letter-spacing:-.04em;margin:8px 0 12px;font-variant-numeric:tabular-nums}#big:empty{display:none}#text{white-space:pre-line;margin:0 0 12px}img{width:100%;border-radius:8px;background:#fff}img:not([src]){display:none}
+#note{min-height:3em;color:var(--mut);margin:auto 0 8px}#note.bad{color:var(--acc);font-weight:600}button{width:100%;min-height:88px;border:0;border-radius:16px;background:var(--acc);color:#fff;font:700 26px system-ui;touch-action:manipulation}button:disabled{opacity:.4}:focus-visible{outline:3px solid var(--ink);outline-offset:3px}
+</style></head><body><main><div id="bar"><i></i></div><div id="count"></div><h1 id="title">Connecting…</h1><div id="big"></div><p id="text"></p><img id="img" alt=""><p id="note" role="status"></p><button id="next" disabled>Next</button></main>
+<script src="dsp.js"></script><script>{
+const $ = i => document.getElementById(i), wait = s => new Promise(r => setTimeout(r, s * 1000)); let S = null, busy = false, ctx, mic, chunks = null, lock;
+const note = (t, bad) => { $('note').textContent = t || ''; $('note').className = bad ? 'bad' : ''; };
+function show(s) {
+  S = s; $('title').textContent = s.title; $('big').textContent = s.big || ''; $('text').textContent = s.text || ''; $('next').textContent = s.button || 'Next'; $('next').hidden = !!s.end; $('count').textContent = `Step ${s.index + 1} of ${s.total}`; $('bar').firstChild.style.width = 100 * (s.index + 1) / s.total + '%';
+  if (s.image) { if ($('img').getAttribute('src') !== s.image) $('img').src = s.image; $('img').alt = s.alt || s.title; } else $('img').removeAttribute('src'); note(s.note, s.bad); $('next').disabled = busy;
+}
+async function poll() { for (;;) { if (!busy) try { const r = await fetch('state', { signal: AbortSignal.timeout(5000) }); if (!r.ok) throw 0; const s = await r.json(); if (!busy && (!S || s.version !== S.version)) show(s); else if (!busy && $('note').dataset.off) note(S.note, S.bad); delete $('note').dataset.off; } catch { if (!busy) { note('No connection to the computer. Trying again…', true); $('note').dataset.off = 1; } } await wait(2); } }
+async function open() {
+  try { if (!lock || lock.released) lock = await navigator.wakeLock.request('screen'); } catch {}
+  if (ctx && mic?.getAudioTracks()[0].readyState === 'live') { await ctx.resume(); return; }
+  if (!navigator.mediaDevices) throw Error('Open this page with https:// so that the microphone works.');
+  try { navigator.audioSession.type = 'play-and-record'; } catch {}
+  mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, channelCount: 1 } }); ctx = new AudioContext({ sampleRate: FS });
+  await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob(["registerProcessor('rec',class extends AudioWorkletProcessor{process(i){if(i[0][0])this.port.postMessage(i[0][0].slice());return true}})"], { type: 'text/javascript' })));
+  const n = new AudioWorkletNode(ctx, 'rec', { numberOfOutputs: 0 }); n.port.onmessage = e => chunks?.push(e.data); ctx.createMediaStreamSource(mic).connect(n); await ctx.resume(); note('Waking the speaker…'); await play([0, 1].map(() => Float32Array.from({ length: 3 * FS }, () => .002 * (Math.random() - .5))));
+}
+async function play(ch) { const b = ctx.createBuffer(2, ch[0].length, FS); ch.forEach((c, i) => b.copyToChannel(c, i)); const s = ctx.createBufferSource(); s.buffer = b; s.connect(ctx.destination); await new Promise(r => { s.onended = r; s.start(); }); await wait(.35); }
+async function measure(m) {
+  await open(); setProfile({ f0: m.band[0], f1: m.band[1], eq: 'none' }); for (let t = m.settle; t > 0; t--) { note('Hands off. Measuring in ' + t + '…'); await wait(1); } note('Measuring. Do not touch.');
+  const y = train(m.pings, .15, m.volume), o = new Float32Array(y.length); chunks = []; await play([m.side === 'right' ? o : y, m.side === 'left' ? o : y]);
+  const c = chunks; chunks = null; const x = new Float32Array(c.reduce((n, v) => n + v.length, 0)); let i = 0; for (const v of c) { x.set(v, i); i += v.length; } return wav(x);
+}
+function wav(x) { const n = x.length, b = new DataView(new ArrayBuffer(44 + 2 * n)), t = (o, s) => [...s].forEach((c, i) => b.setUint8(o + i, c.charCodeAt(0))); t(0, 'RIFF'); b.setUint32(4, 36 + 2 * n, true); t(8, 'WAVEfmt '); b.setUint32(16, 16, true); b.setUint16(20, 1, true); b.setUint16(22, 1, true); b.setUint32(24, FS, true); b.setUint32(28, FS * 2, true); b.setUint16(32, 2, true); b.setUint16(34, 16, true); t(36, 'data'); b.setUint32(40, 2 * n, true); x.forEach((v, i) => b.setInt16(44 + 2 * i, Math.max(-1, Math.min(1, v)) * 32767, true)); return b.buffer; }
+$('next').onclick = async () => {
+  if (busy || !S) return; if (S.page) { location.href = S.page; return; } busy = true; $('next').disabled = true; let s = null;
+  try {
+    const body = S.measure ? await measure(S.measure) : ''; note(S.measure ? 'Checking…' : S.wait || '');
+    for (let t = 0; !s; t++) try { if (t) note('The Wi-Fi connection is slow. Your measurement is kept, sending again (' + t + ')…', true); const p = mic?.getAudioTracks()[0].getSettings() || {}, r = await fetch('next', { method: 'POST', signal: AbortSignal.timeout(6000), headers: { 'X-Info': encodeURIComponent(JSON.stringify({ version: S.version, sound_processing: { echo: p.echoCancellation, noise: p.noiseSuppression, gain: p.autoGainControl } })) }, body }); if (!r.ok) throw Error(await r.text()); s = await r.json(); } catch (e) { if (t >= 30) throw Error('Could not reach the computer. Check the Wi-Fi, then press the button again.'); await wait(1); }
+  } catch (e) { note(e.name === 'NotAllowedError' ? 'Please allow the microphone for this page, then press the button again.' : e.message, true); }
+  busy = false; $('next').disabled = false; if (s) { show(s); if (S.measure || s.measure) try { navigator.vibrate?.(s.bad ? [80, 80, 80] : 40); } catch {} }
+};
+poll();
+}</script></body></html>
