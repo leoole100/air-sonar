@@ -36,11 +36,11 @@ The positions of the objects were not measured with a ruler, so the accuracy of 
 ## 3 A map of the room
 Now the phone is carried freely through the room. The picture at the top shows the result of two walks: floor, ceiling, both end walls and a shelf, each place with a probability.
 
-1. **Echoes to directions** (`surfels.py`): when the phone moves, the distance of an echo changes. How it changes in each direction of movement tells where the reflecting spot is (range points migration). Echoes from the hand or body move along with the phone and fit no direction.
+1. **Echoes to directions** (`surfels.py`): when the phone moves, the distance of an echo changes. This is done with neighbourhoods of phone positions of three sizes, small ones for objects and large ones for walls. How it changes in each direction of movement tells where the reflecting spot is (range points migration). Echoes from the hand or body move along with the phone and fit no direction.
 2. **Agreement** (`dense.py`): every echo keeps up to four possible directions. Echoes from other phone positions on the same piece of surface decide between them.
 3. **Probability** (`probability.py`): the same calculation with the sound shifted against the path shows how much evidence arises by chance. P = 1 - chance / found, tested with shifts that were not used for the calibration.
 
-Limits: smooth surfaces only show up where the phone was directly opposite them, details are 10-25 cm in size, and corners give slanted ghost surfaces. White in the map means "no evidence", not "empty". Tested in one room.
+Limits: smooth surfaces only show up where the phone was directly opposite them, details are 10-25 cm in size, and edges between walls, floor and ceiling echo back and are drawn as tilted patches. White in the map means "no evidence", not "empty". The settings were tuned on the same two recordings, against wrong timings. That gives many more places than chance, but the comparison with the camera did not clearly improve, and nothing has been checked with a tape measure. Tested in one room.
 
 ## 4 Simulations
 Made to plan a microphone array. None of this is built yet; [ROADMAP.md](ROADMAP.md) has the numbers, assumptions and parts.
@@ -90,7 +90,7 @@ Stops 2 cm apart or closer keep false copies of the objects away. Objects 30-150
    ```
    .venv/bin/python mapping/link.py <first id> <id>
    ```
-4. Make the map (about 3 min for two recordings) and compare it with the camera:
+4. Make the map (about 15 min for two recordings) and compare it with the camera:
    ```
    .venv/bin/python mapping/make_map.py myroom <first id> <id> ...
    .venv/bin/python mapping/check_camera.py myroom
