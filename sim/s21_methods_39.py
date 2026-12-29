@@ -43,5 +43,5 @@ def run(which):
             for p, q, v, _ in LINES: a.add_patch(plt.Rectangle((max(p, -.19)*100, v*100-4), (q-max(p, -.19))*100, 8, fc="none", ec=ORANGE, lw=1.3))
     for a in ax[1]: a.set_xlabel("along the line [cm]")
     for a in ax[:, 0]: a.set_ylabel("distance from the phone [cm]")
-    fig.suptitle("Your scan, 39 positions" if which == "real" else "Simulated scene, same 39 positions (orange: true objects)", fontsize=15); fig.colorbar(im, ax=ax, label="echo strength [dB]", shrink=.6); fig.savefig(scan.OUT/f"methods_39_{which}.png", dpi=100)
+    fig.suptitle("Real scan, 39 positions" if which == "real" else "Simulated scene, same 39 positions (orange: true objects)", fontsize=15); fig.colorbar(im, ax=ax, label="echo strength [dB]", shrink=.6); fig.savefig(scan.OUT/f"methods_39_{which}.png", dpi=100)
 run(sys.argv[1])
